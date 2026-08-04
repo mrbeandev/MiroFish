@@ -210,6 +210,23 @@ class _DrainDeadlineExceeded(TimeoutError):
         self.processed_count = processed_count
 
 
+class ZepIngestionPending(TimeoutError):
+    """Zep accepted every episode, but processing was still in flight.
+
+    This is raised only after all writes have been confirmed by graph.add and
+    no batch has failed, so nothing is lost: Zep Cloud keeps extracting the
+    remaining episodes server-side regardless of whether MiroFish is still
+    waiting. Callers must treat this as a warning, not a failed simulation.
+    """
+
+    def __init__(self, pending_count: int):
+        super().__init__(
+            f"Zep simulation ingestion timed out with {pending_count} "
+            "episode(s) pending"
+        )
+        self.pending_count = pending_count
+
+
 class ZepGraphMemoryUpdater:
     """
     Zep图谱记忆更新器
@@ -605,10 +622,11 @@ class ZepGraphMemoryUpdater:
             deadline = time.time() + ZEP_INGESTION_WAIT_TIMEOUT_SECONDS
         while pending:
             if time.time() >= deadline:
-                raise TimeoutError(
-                    f"Zep simulation ingestion timed out with {len(pending)} "
-                    "episode(s) pending"
-                )
+                # Every episode here already has a confirmed graph.add UUID and
+                # _failed_batches was checked before this wait, so the writes
+                # succeeded and only the completion confirmation is outstanding.
+                self._pending_episode_uuids = sorted(pending)
+                raise ZepIngestionPending(len(pending))
             for episode_uuid in list(pending):
                 episode = call_zep_read_with_retry(
                     lambda: self.client.graph.episode.get(uuid_=episode_uuid),
