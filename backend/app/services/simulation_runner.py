@@ -25,7 +25,7 @@ from ..utils.zep import (
     ZEP_HTTP_REQUEST_TIMEOUT_SECONDS,
     ZEP_INGESTION_WAIT_TIMEOUT_SECONDS,
 )
-from .zep_graph_memory_updater import ZepGraphMemoryManager
+from .zep_graph_memory_updater import ZepGraphMemoryManager, ZepIngestionPending
 from .simulation_ipc import SimulationIPCClient, CommandType, IPCResponse
 
 logger = get_logger('mirofish.simulation_runner')
@@ -724,6 +724,16 @@ class SimulationRunner:
                                 "已停止图谱记忆更新: simulation_id=%s",
                                 simulation_id,
                             )
+                        except ZepIngestionPending as error:
+                            # Every episode was durably accepted by Zep Cloud and
+                            # keeps processing server-side; only our confirmation
+                            # wait expired. The simulation itself is complete, so
+                            # do not report it as failed and lose the run.
+                            cls._graph_memory_enabled.pop(simulation_id, None)
+                            logger.warning(
+                                "图谱写入已全部提交，Zep 仍在后台处理: %s",
+                                error,
+                            )
                         except Exception as error:
                             logger.error(f"停止图谱记忆更新器失败: {error}")
                             desired_status = RunnerStatus.FAILED
@@ -1047,6 +1057,15 @@ class SimulationRunner:
                     try:
                         ZepGraphMemoryManager.stop_updater(simulation_id)
                         cls._graph_memory_enabled.pop(simulation_id, None)
+                    except ZepIngestionPending as error:
+                        # Writes already succeeded; only Zep-side processing is
+                        # outstanding. Stop cleanly instead of failing the run.
+                        cls._graph_memory_enabled.pop(simulation_id, None)
+                        logger.warning(
+                            "图谱写入已全部提交，Zep 仍在后台处理: simulation_id=%s, %s",
+                            simulation_id,
+                            error,
+                        )
                     except Exception as error:
                         state.runner_status = RunnerStatus.FAILED
                         state.twitter_running = False
